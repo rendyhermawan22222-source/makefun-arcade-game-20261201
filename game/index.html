@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LUMEN REEF — a lanternfish arcade</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #02080f; height: 100%; }
+  body { display: flex; align-items: center; justify-content: center; font-family: system-ui, sans-serif; }
+  #wrap { position: relative; width: min(96vw, 960px); }
+  canvas { display: block; width: 100%; height: auto; background: #06121f; border-radius: 8px; outline: none; cursor: crosshair; }
+  #status { position: absolute; left: 0; right: 0; bottom: -26px; text-align: center; color: #7fa8bd; font-size: 13px; min-height: 18px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="960" height="640" tabindex="0"></canvas>
+  <div id="status" role="status"></div>
+</div>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
