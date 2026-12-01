@@ -1,58 +1,70 @@
-// Synthesised sound, no audio files: every effect is a short WebAudio
-// oscillator envelope, so the game ships no assets and never fetches anything.
-// The eat blip climbs a semitone with the combo, so a long chain sounds like a
-// rising scale; the Surge flash is a bright two-note chime, and THE MAW gets a
-// low warning growl when she starts her charge.
+// LUMEN REEF — small sounds, made from nothing.
+//
+// No audio files: every cue is a short oscillator blip built the first time
+// the player unlocks sound (a key press), so the game stays silent on the
+// title screen and in screenshots, where there is no audio at all. Anything
+// here must survive a browser with no WebAudio: every call is guarded.
 export function createAudio() {
   let ctx = null;
   let muted = false;
 
-  function ensure() {
-    if (ctx === null) {
-      const AC = window.AudioContext ?? window.webkitAudioContext;
-      if (!AC) return null;
-      ctx = new AC();
+  /** One blip: a sine or triangle tone that slides and fades. */
+  function tone(start, slideTo, seconds, kind, loud) {
+    if (ctx === null || muted) return;
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = kind;
+      osc.frequency.setValueAtTime(start, now);
+      if (slideTo !== start) osc.frequency.exponentialRampToValueAtTime(Math.max(1, slideTo), now + seconds);
+      gain.gain.setValueAtTime(loud, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + seconds);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + seconds + 0.02);
+    } catch {
+      // A blip is garnish: if the browser refuses it, the game plays on mute.
     }
-    if (ctx.state === 'suspended') void ctx.resume();
-    return ctx;
   }
 
-  function tone(freq, seconds, type, gain, slideTo) {
-    if (muted) return;
-    const ac = ensure();
-    if (ac === null) return;
-    const osc = ac.createOscillator();
-    const amp = ac.createGain();
-    const now = ac.currentTime;
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, now);
-    if (slideTo !== undefined) osc.frequency.exponentialRampToValueAtTime(slideTo, now + seconds);
-    amp.gain.setValueAtTime(gain, now);
-    amp.gain.exponentialRampToValueAtTime(0.0001, now + seconds);
-    osc.connect(amp).connect(ac.destination);
-    osc.start(now);
-    osc.stop(now + seconds + 0.02);
-  }
+  const cues = {
+    eat: () => tone(620, 940, 0.09, 'sine', 0.10),
+    gold: () => { tone(880, 1320, 0.14, 'sine', 0.12); tone(1320, 1760, 0.16, 'sine', 0.07); },
+    graze: () => tone(300, 210, 0.10, 'triangle', 0.09),
+    dash: () => tone(240, 520, 0.12, 'triangle', 0.08),
+    surge: () => { tone(180, 980, 0.35, 'sawtooth', 0.06); tone(980, 1560, 0.30, 'sine', 0.08); },
+    hurt: () => tone(220, 70, 0.30, 'sawtooth', 0.12),
+    wave: () => { tone(520, 520, 0.10, 'sine', 0.09); tone(780, 780, 0.14, 'sine', 0.09); },
+    power: () => { tone(440, 660, 0.12, 'sine', 0.10); tone(660, 880, 0.12, 'sine', 0.08); },
+    over: () => { tone(330, 110, 0.7, 'triangle', 0.12); tone(220, 82, 0.8, 'sine', 0.09); },
+  };
 
   return {
-    unlock() { ensure(); },
-    toggleMute() { muted = !muted; return muted; },
-    get muted() { return muted; },
-    eat(combo) {
-      const step = Math.min(combo, 12);
-      tone(540 * Math.pow(1.059463, step), 0.09, 'sine', 0.16, 810 * Math.pow(1.059463, step));
+    /** Build the audio context from a real user gesture; safe to call twice. */
+    unlock() {
+      if (ctx !== null) {
+        if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+        return;
+      }
+      try {
+        const AC = window.AudioContext ?? window.webkitAudioContext;
+        if (AC === undefined) return;
+        ctx = new AC();
+      } catch {
+        ctx = null;
+      }
     },
-    graze() { tone(1240, 0.12, 'triangle', 0.1, 1860); },
-    dash() { tone(320, 0.16, 'sawtooth', 0.05, 95); },
-    hit() { tone(150, 0.3, 'square', 0.18, 50); tone(65, 0.35, 'sine', 0.22, 38); },
-    power() { tone(660, 0.1, 'sine', 0.14); setTimeout(() => tone(880, 0.12, 'sine', 0.14), 70); setTimeout(() => tone(1320, 0.16, 'sine', 0.12), 140); },
-    surge() { tone(980, 0.18, 'sine', 0.16, 1560); setTimeout(() => tone(1560, 0.3, 'sine', 0.14, 2080), 120); },
-    maw() { tone(110, 0.5, 'sawtooth', 0.14, 55); tone(82, 0.55, 'square', 0.08, 41); },
-    wave() {
-      [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => tone(f, 0.14, 'triangle', 0.12), i * 80));
+    /** Flip the mute flag and report whether sound is now off. */
+    toggleMute() {
+      muted = !muted;
+      return muted;
     },
-    over() {
-      [392, 330, 262, 196].forEach((f, i) => setTimeout(() => tone(f, 0.28, 'triangle', 0.12), i * 160));
+    /** Play a named cue; unknown names and a missing context are silent. */
+    cue(name) {
+      const play = cues[name];
+      if (play !== undefined) play();
     },
   };
 }
