@@ -1,580 +1,585 @@
-// The renderer: one canvas, procedural vector art, no images. The reef is a
-// deep indigo gradient with god rays, drifting motes, anemone silhouettes and
-// the wave's current drawn as slow arrows; the fish glows, the hazards read at
-// a glance (spikes, bells, hunters, the Matriarch), and the HUD is always on
-// one screen: score at the top, lives in a corner, the wave number opposite,
-// the Surge meter along the bottom, and a game over that shows the final score.
-import { COLORS, PLANKTON, SURGE, VIEW } from './config.js';
-import { KIND_EEL, KIND_GOLDEN, KIND_JELLY, KIND_MAW, KIND_PLANKTON, KIND_POWER, KIND_URCHIN, MAW_CHARGE, MAW_LURE, MAW_STUNNED, POWER_INK, POWER_MAGNET, POWER_SHIELD } from './entities.js';
+// LUMEN REEF — the painter.
+//
+// One canvas, one draw per frame: the water and the reef first, then the
+// glow of the motes, the threats, Luma herself, and finally the HUD and the
+// cards. Everything is drawn from the world state, so a screenshot of a
+// staged scene is a screenshot of the real game — nothing here is faked.
+//
+// The decoration is placed by a tiny fixed hash, not by Math.random, so the
+// reef looks the same every time the page opens.
+import { COLORS, PLANKTON, PLAYER, POWERUP, SURGE, VIEW } from './config.js';
+import { mawWave, quotaFor } from './waves.js';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
 export const SCREEN_PAUSED = 'paused';
 export const SCREEN_OVER = 'over';
 
-export function createRenderer(canvas, decorSeed = 20261201) {
+/** A fixed 0..1 hash of an index: the reef's decoration never moves. */
+function hash01(i) {
+  const s = Math.sin(i * 127.1 + 311.7) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+export function createRenderer(canvas) {
+  canvas.width = VIEW.width;
+  canvas.height = VIEW.height;
   const ctx = canvas.getContext('2d');
-  // Seeded decor so the reef looks the same every visit (and every screenshot).
-  let s = decorSeed >>> 0;
-  const rnd = () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
-  const motes = [];
-  for (let i = 0; i < 80; i += 1) {
-    motes.push({ x: rnd() * VIEW.width, y: rnd() * VIEW.height, r: 0.6 + rnd() * 1.8, s: 4 + rnd() * 10, p: rnd() * Math.PI * 2 });
-  }
-  const anemones = [];
-  for (let i = 0; i < 11; i += 1) {
-    anemones.push({ x: 30 + i * 88 + rnd() * 40, h: 26 + rnd() * 64, w: 14 + rnd() * 22, hue: rnd() });
-  }
-  const arrows = [];
-  for (let i = 0; i < 14; i += 1) {
-    arrows.push({ x: rnd() * VIEW.width, y: 90 + rnd() * (VIEW.height - 140), p: rnd() * Math.PI * 2 });
+
+  function text(str, x, y, font, color, align) {
+    ctx.font = font;
+    ctx.fillStyle = color;
+    ctx.textAlign = align ?? 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(str, x, y);
   }
 
-  function background(state) {
+  function disc(x, y, r, color, alpha) {
+    ctx.globalAlpha = alpha ?? 1;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
+  function glowDisc(x, y, r, color, halo) {
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r + halo);
+    g.addColorStop(0, color);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r + halo, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    disc(x, y, r, color, 1);
+  }
+
+  function panel(x, y, w, h, fill) {
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 14);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(127,231,255,0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  /** The water, the rocks, the coral and the rising bubbles. */
+  function paintWater(state) {
     const g = ctx.createLinearGradient(0, 0, 0, VIEW.height);
-    g.addColorStop(0, '#0d2a40');
-    g.addColorStop(0.55, '#06121f');
-    g.addColorStop(1, '#02080f');
+    g.addColorStop(0, COLORS.deep);
+    g.addColorStop(0.6, COLORS.reef);
+    g.addColorStop(1, '#071a2c');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, VIEW.width, VIEW.height);
-    // God rays from the surface.
-    ctx.save();
-    ctx.globalAlpha = 0.05;
-    ctx.fillStyle = '#7fe7ff';
-    for (let i = 0; i < 5; i += 1) {
-      const x = 100 + i * 195 + Math.sin(state.time * 0.2 + i) * 22;
+
+    // Rock mounds along the floor.
+    ctx.fillStyle = '#0a1c2e';
+    for (let i = 0; i < 6; i += 1) {
+      const x = hash01(i + 3) * VIEW.width;
+      const w = 130 + hash01(i + 40) * 190;
+      const h = 34 + hash01(i + 80) * 46;
       ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x + 64, 0);
-      ctx.lineTo(x + 150, VIEW.height);
-      ctx.lineTo(x + 44, VIEW.height);
+      ctx.ellipse(x, VIEW.height + 8, w, h, 0, Math.PI, Math.PI * 2);
+      ctx.fill();
+    }
+    // Coral fans: a few branching strokes, dim enough to stay background.
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 7; i += 1) {
+      const x = 40 + hash01(i + 11) * (VIEW.width - 80);
+      const base = VIEW.height - 6;
+      const tall = 42 + hash01(i + 21) * 66;
+      const lean = (hash01(i + 31) - 0.5) * 60;
+      ctx.strokeStyle = i % 2 === 0 ? 'rgba(255,122,107,0.4)' : 'rgba(179,136,255,0.4)';
+      ctx.beginPath();
+      ctx.moveTo(x, base);
+      ctx.quadraticCurveTo(x + lean * 0.4, base - tall * 0.6, x + lean, base - tall);
+      ctx.moveTo(x, base - tall * 0.45);
+      ctx.quadraticCurveTo(x + lean * 0.7, base - tall * 0.75, x + lean * 1.3, base - tall * 0.9);
+      ctx.stroke();
+    }
+    // Bubbles rising past the reef.
+    for (let i = 0; i < 22; i += 1) {
+      const bx = hash01(i + 51) * VIEW.width;
+      const speed = 14 + hash01(i + 61) * 22;
+      const by = VIEW.height - ((hash01(i + 71) * VIEW.height + state.time * speed) % (VIEW.height + 20)) + 10;
+      disc(bx, by, 1.5 + hash01(i + 91) * 2.5, 'rgba(127,231,255,0.35)', 0.8);
+    }
+  }
+
+  /** The trench current, drawn as chevrons drifting with it. */
+  function paintCurrent(state) {
+    const cur = state.current;
+    if (cur.x === 0 && cur.y === 0) return;
+    const angle = Math.atan2(cur.y, cur.x);
+    const speed = Math.hypot(cur.x, cur.y);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(127,231,255,0.28)';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let i = 0; i < 16; i += 1) {
+      const gx = hash01(i + 101) * VIEW.width;
+      const gy = hash01(i + 121) * VIEW.height;
+      const slide = (state.time * speed * 0.9) % 90;
+      const dx = Math.cos(angle) * slide;
+      const dy = Math.sin(angle) * slide;
+      let x = gx + dx;
+      let y = gy + dy;
+      x = ((x % VIEW.width) + VIEW.width) % VIEW.width;
+      y = ((y % VIEW.height) + VIEW.height) % VIEW.height;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(angle);
+      ctx.beginPath();
+      ctx.moveTo(-7, -8);
+      ctx.lineTo(4, 0);
+      ctx.lineTo(-7, 8);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function paintMotes(state) {
+    for (const mote of state.food) {
+      const shimmer = 0.75 + 0.25 * Math.sin(mote.twinkle * 2.4);
+      const r = mote.golden ? PLANKTON.radius + 3 : PLANKTON.radius;
+      const color = mote.golden ? COLORS.gold : COLORS.glow;
+      ctx.globalAlpha = shimmer;
+      glowDisc(mote.x, mote.y, r, color, mote.golden ? 22 : 13);
+      ctx.globalAlpha = 1;
+      if (mote.golden) {
+        ctx.strokeStyle = 'rgba(255,209,102,0.9)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(mote.x, mote.y, r + 5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+  }
+
+  function paintCharm(charm, state) {
+    const bob = Math.sin(state.time * 2 + charm.phase) * 3;
+    const y = charm.y + bob;
+    if (charm.sort === 'magnet') {
+      glowDisc(charm.x, y, 6, COLORS.violet, 14);
+      ctx.strokeStyle = COLORS.violet;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(charm.x, y, POWERUP.radius, Math.PI * 0.15, Math.PI * 0.85);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(charm.x, y, POWERUP.radius, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.stroke();
+    } else {
+      disc(charm.x, y, POWERUP.radius, 'rgba(10,16,32,0.9)', 1);
+      ctx.strokeStyle = COLORS.violet;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(charm.x, y, POWERUP.radius, 0, Math.PI * 2);
+      ctx.stroke();
+      disc(charm.x - 3, y - 2, 3, COLORS.violet, 0.9);
+      disc(charm.x + 4, y + 3, 2.5, COLORS.violet, 0.9);
+    }
+  }
+
+  function paintUrchin(thing, state) {
+    const r = thing.radius;
+    ctx.strokeStyle = '#e8b4a0';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 12; i += 1) {
+      const a = (i / 12) * Math.PI * 2 + thing.phase;
+      ctx.beginPath();
+      ctx.moveTo(thing.x + Math.cos(a) * r * 0.55, thing.y + Math.sin(a) * r * 0.55);
+      ctx.lineTo(thing.x + Math.cos(a) * (r + 8), thing.y + Math.sin(a) * (r + 8));
+      ctx.stroke();
+    }
+    disc(thing.x, thing.y, r * 0.8, '#5a2e35', 1);
+    disc(thing.x - 4, thing.y - 4, 4, '#7a3a44', 1);
+  }
+
+  function paintJelly(thing, state) {
+    const pulse = 1 + 0.1 * Math.sin(state.time * 3 + thing.phase);
+    const r = thing.radius * pulse;
+    ctx.save();
+    ctx.translate(thing.x, thing.y);
+    ctx.globalAlpha = 0.75;
+    ctx.fillStyle = '#c9a7ff';
+    ctx.beginPath();
+    ctx.arc(0, 0, r, Math.PI, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = 'rgba(201,167,255,0.7)';
+    ctx.lineWidth = 1.5;
+    for (let i = -2; i <= 2; i += 1) {
+      const sway = Math.sin(state.time * 2.4 + thing.phase + i) * 5;
+      ctx.beginPath();
+      ctx.moveTo(i * r * 0.32, r * 0.5);
+      ctx.quadraticCurveTo(i * r * 0.32 + sway, r * 1.1, i * r * 0.32 + sway * 1.6, r * 1.5);
+      ctx.stroke();
+    }
+    disc(0, -r * 0.2, 3, '#efe6ff', 1);
+    ctx.restore();
+  }
+
+  function paintEel(thing, state) {
+    const segs = 5;
+    for (let i = segs - 1; i >= 0; i -= 1) {
+      const back = i * 9;
+      const x = thing.x - Math.cos(thing.heading) * back + Math.cos(thing.heading + Math.PI / 2) * Math.sin(state.time * 6 + thing.phase - i * 0.7) * (i * 1.4);
+      const y = thing.y - Math.sin(thing.heading) * back + Math.sin(thing.heading + Math.PI / 2) * Math.sin(state.time * 6 + thing.phase - i * 0.7) * (i * 1.4);
+      disc(x, y, thing.radius - i * 1.6, i === 0 ? '#3ec98f' : '#1f7a58', 1);
+    }
+    const ex = thing.x + Math.cos(thing.heading) * (thing.radius + 2);
+    const ey = thing.y + Math.sin(thing.heading) * (thing.radius + 2);
+    disc(ex, ey, 2.2, '#04101d', 1);
+    disc(ex - 1, ey - 1, 1, '#eafff3', 1);
+  }
+
+  function paintMaw(maw, state) {
+    const lurking = maw.phase === 'lurk';
+    const stunned = maw.phase === 'stunned';
+    const r = maw.radius;
+    ctx.save();
+    ctx.translate(maw.x, maw.y);
+    if (lurking) {
+      ctx.globalAlpha = 0.22;
+      disc(0, 0, r, '#3a0f24', 1);
+      disc(-r * 0.4, -r * 0.25, 3, COLORS.maw, 1);
+      disc(r * 0.35, -r * 0.3, 3, COLORS.maw, 1);
+      ctx.restore();
+      return;
+    }
+    ctx.globalAlpha = 1;
+    // Lantern stalk, pulsing while she lures.
+    const lureGlow = maw.phase === 'lure' ? 0.6 + 0.4 * Math.sin(state.time * 7) : 0.5;
+    ctx.strokeStyle = '#ff8fb5';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 0.5);
+    ctx.quadraticCurveTo(r * 0.5, -r * 1.15, r * 0.15, -r * 1.35);
+    ctx.stroke();
+    glowDisc(r * 0.15, -r * 1.35, 7, '#ffd166', 12 + lureGlow * 10);
+    // Body: a wide, dark anglerfish with a grinning jaw.
+    ctx.fillStyle = '#4a1030';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r * 1.05, r * 0.82, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#2c0a1e';
+    ctx.beginPath();
+    ctx.ellipse(0, r * 0.42, r * 0.85, r * 0.4, 0, 0, Math.PI);
+    ctx.fill();
+    // Teeth.
+    ctx.fillStyle = '#fff2f6';
+    for (let i = -3; i <= 3; i += 1) {
+      const tx = i * r * 0.2;
+      ctx.beginPath();
+      ctx.moveTo(tx - 4, r * 0.42);
+      ctx.lineTo(tx, r * 0.42 + 11);
+      ctx.lineTo(tx + 4, r * 0.42);
       ctx.closePath();
       ctx.fill();
     }
-    ctx.restore();
-    // The trench current, drawn as slow chevrons drifting with it.
-    const cur = state.current;
-    if (cur && (cur.x !== 0 || cur.y !== 0)) {
-      const ang = Math.atan2(cur.y, cur.x);
-      ctx.save();
-      ctx.strokeStyle = 'rgba(127,231,255,0.16)';
-      ctx.lineWidth = 3;
-      ctx.lineCap = 'round';
-      for (const a of arrows) {
-        const ax = (a.x + state.time * cur.x * 0.6) % VIEW.width;
-        const ay = (a.y + state.time * cur.y * 0.6) % (VIEW.height - 60) + 70;
+    // Eye, following the fish.
+    const dx = state.player.x - maw.x;
+    const dy = state.player.y - maw.y;
+    const d = Math.hypot(dx, dy) || 1;
+    disc(-r * 0.35 + (dx / d) * 4, -r * 0.2 + (dy / d) * 4, 6, '#ffe9f2', 1);
+    disc(-r * 0.35 + (dx / d) * 6, -r * 0.2 + (dy / d) * 6, 3, '#160409', 1);
+    if (stunned) {
+      ctx.fillStyle = '#ffd166';
+      for (let i = 0; i < 3; i += 1) {
+        const a = state.time * 2 + (i * Math.PI * 2) / 3;
+        const sx = Math.cos(a) * (r + 14);
+        const sy = -r - 8 + Math.sin(a) * 8;
         ctx.save();
-        ctx.translate(ax < 0 ? ax + VIEW.width : ax, ay);
-        ctx.rotate(ang);
-        ctx.beginPath();
-        ctx.moveTo(-8, -7);
-        ctx.lineTo(6, 0);
-        ctx.lineTo(-8, 7);
-        ctx.stroke();
+        ctx.translate(sx, sy);
+        ctx.rotate(a);
+        ctx.fillRect(-4, -1.5, 8, 3);
+        ctx.fillRect(-1.5, -4, 3, 8);
         ctx.restore();
       }
+    }
+    if (maw.phase === 'telegraph') {
       ctx.restore();
-    }
-    // Drifting motes.
-    ctx.fillStyle = '#9fd8ef';
-    for (const m of motes) {
-      const y = (m.y + state.time * m.s) % VIEW.height;
-      ctx.globalAlpha = 0.12 + 0.1 * Math.sin(state.time + m.p);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,93,143,0.85)';
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([10, 8]);
       ctx.beginPath();
-      ctx.arc(m.x, y, m.r, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.moveTo(maw.x, maw.y);
+      ctx.lineTo(maw.aimX, maw.aimY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+      return;
     }
-    ctx.globalAlpha = 1;
-    // Anemone silhouettes along the floor.
-    for (const a of anemones) {
-      ctx.strokeStyle = a.hue > 0.5 ? '#14424f' : '#0f3442';
-      ctx.lineWidth = 3;
-      ctx.lineCap = 'round';
-      for (let k = -2; k <= 2; k += 1) {
+    ctx.restore();
+  }
+
+  function paintThreats(state) {
+    for (const threat of state.hazards) {
+      if (threat.kind === 'power') { paintCharm(threat, state); continue; }
+      const dim = threat.stun > 0 ? 0.45 : 1;
+      ctx.save();
+      ctx.globalAlpha = dim;
+      if (threat.kind === 'urchin') paintUrchin(threat, state);
+      else if (threat.kind === 'jelly') paintJelly(threat, state);
+      else if (threat.kind === 'eel') paintEel(threat, state);
+      else if (threat.kind === 'maw') paintMaw(threat, state);
+      ctx.restore();
+      if (threat.stun > 0 && threat.kind !== 'maw') {
+        text('z z', threat.x, threat.y - threat.radius - 10, 'bold 13px system-ui, sans-serif', 'rgba(157,255,110,0.9)');
+      }
+    }
+  }
+
+  /** Luma: a little lanternfish with a wagging tail and a lit lure. */
+  function paintSwimmer(state) {
+    const p = state.player;
+    if (state.screen === 'over') return;
+    if (p.safe > 0 && Math.floor(state.time * 12) % 2 === 0 && state.screen === 'play') {
+      ctx.save();
+      ctx.globalAlpha = 0.45;
+    }
+    const wag = Math.sin(p.wiggle * 9) * 0.35;
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.heading);
+    // Tail.
+    ctx.fillStyle = '#2f9db8';
+    ctx.beginPath();
+    ctx.moveTo(-8, 0);
+    ctx.lineTo(-22, -9 + wag * 14);
+    ctx.lineTo(-22, 9 + wag * 14);
+    ctx.closePath();
+    ctx.fill();
+    // Body.
+    const body = ctx.createLinearGradient(0, -PLAYER.radius, 0, PLAYER.radius);
+    body.addColorStop(0, '#9beeff');
+    body.addColorStop(0.55, '#37b6d6');
+    body.addColorStop(1, '#146a86');
+    ctx.fillStyle = body;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, PLAYER.radius + 4, PLAYER.radius * 0.72, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Belly glow.
+    ctx.fillStyle = 'rgba(190,245,255,0.75)';
+    ctx.beginPath();
+    ctx.ellipse(2, 4, 8, 3.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Eye.
+    disc(8, -3.5, 3, '#04101d', 1);
+    disc(9, -4.5, 1.4, '#ffffff', 1);
+    // The lure: a stalk forward with a lit bead.
+    ctx.strokeStyle = '#7fe7ff';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(10, -6);
+    ctx.quadraticCurveTo(16, -12, 15, -16);
+    ctx.stroke();
+    ctx.restore();
+    glowDisc(p.x + Math.cos(p.heading - 0.6) * 17, p.y + Math.sin(p.heading - 0.6) * 17, 3.5, '#ffe9a8', 9);
+    if (p.dashing > 0) {
+      ctx.strokeStyle = 'rgba(127,231,255,0.5)';
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 3; i += 1) {
+        const back = 26 + i * 9;
         ctx.beginPath();
-        ctx.moveTo(a.x + k * 4, VIEW.height);
-        ctx.quadraticCurveTo(a.x + k * 5, VIEW.height - a.h * 0.6, a.x + k * 7 + Math.sin(state.time + a.x) * 3, VIEW.height - a.h);
+        ctx.moveTo(p.x - Math.cos(p.heading) * back, p.y - Math.sin(p.heading) * back - 6 + i * 6);
+        ctx.lineTo(p.x - Math.cos(p.heading) * (back + 12), p.y - Math.sin(p.heading) * (back + 12) - 6 + i * 6);
         ctx.stroke();
       }
     }
-    // Surge flash washes the reef green-white.
-    if (state.flash > 0) {
-      ctx.fillStyle = `rgba(157,255,110,${state.flash * 0.25})`;
+    if (p.safe > 0 && Math.floor(state.time * 12) % 2 === 0 && state.screen === 'play') ctx.restore();
+  }
+
+  function paintFx(state) {
+    for (const spark of state.particles) {
+      disc(spark.x, spark.y, spark.size, spark.color, Math.max(0, spark.life / spark.span));
+    }
+    for (const note of state.floaters) {
+      text(note.text, note.x, note.y, 'bold 14px system-ui, sans-serif', `rgba(255,255,255,${Math.max(0, Math.min(1, note.life / 0.9))})`);
+    }
+    if (state.flashLeft > 0) {
+      ctx.fillStyle = `rgba(230,255,240,${Math.min(0.32, state.flashLeft * 0.35)})`;
       ctx.fillRect(0, 0, VIEW.width, VIEW.height);
     }
   }
 
-  function drawFish(p, state) {
-    const blink = state.invuln > 0 && Math.floor(state.time * 14) % 2 === 0;
-    ctx.save();
-    ctx.translate(p.x, p.y);
-    const angle = Math.atan2(p.dir.y, p.dir.x);
-    ctx.rotate(angle);
-    ctx.globalAlpha = blink ? 0.35 : 1;
-    // Glow halo — green while the Surge burns, cyan otherwise.
-    const glowCol = state.surgeDouble > 0 ? '157,255,110' : '127,231,255';
-    const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 48);
-    glow.addColorStop(0, `rgba(${glowCol},0.55)`);
-    glow.addColorStop(1, `rgba(${glowCol},0)`);
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(0, 0, 48, 0, Math.PI * 2);
-    ctx.fill();
-    // Tail, wagging.
-    const wag = Math.sin(state.time * 11) * 5;
-    ctx.fillStyle = '#2fa8c9';
-    ctx.beginPath();
-    ctx.moveTo(-10, 0);
-    ctx.lineTo(-28, -11 + wag);
-    ctx.lineTo(-28, 11 + wag);
-    ctx.closePath();
-    ctx.fill();
-    // Body with a belly stripe.
-    ctx.fillStyle = '#ffd166';
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 19, 11, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ff9f43';
-    ctx.beginPath();
-    ctx.ellipse(1, 4, 12, 5, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // Lantern lure on a stalk.
-    ctx.strokeStyle = '#ffd166';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(13, -7);
-    ctx.quadraticCurveTo(25, -18, 32, -9);
-    ctx.stroke();
-    ctx.fillStyle = '#fff6c9';
-    ctx.beginPath();
-    ctx.arc(33, -9, 4.5 + Math.sin(state.time * 6) * 1.3, 0, Math.PI * 2);
-    ctx.fill();
-    // Eye and gill.
-    ctx.fillStyle = '#06121f';
-    ctx.beginPath();
-    ctx.arc(10, -3, 2.8, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(6,18,31,0.7)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(-4, -6);
-    ctx.lineTo(-4, 6);
-    ctx.stroke();
-    ctx.restore();
-    // Shield bubble.
-    if (state.shield) {
-      ctx.strokeStyle = 'rgba(127,231,255,0.85)';
-      ctx.lineWidth = 2;
+  /** Score, lives, wave, Surge, combo, dash and the current — one screen. */
+  function paintHud(state, best) {
+    // Score, top centre.
+    text('SCORE', VIEW.width / 2, 22, 'bold 12px system-ui, sans-serif', 'rgba(127,231,255,0.8)');
+    text(String(state.score), VIEW.width / 2, 46, 'bold 30px system-ui, sans-serif', '#eafcff');
+    // Lives, top left, as little lanternfish.
+    text('LIVES', 20, 22, 'bold 12px system-ui, sans-serif', 'rgba(127,231,255,0.8)', 'left');
+    for (let i = 0; i < PLAYER.startLives; i += 1) {
+      const x = 30 + i * 26;
+      const y = 46;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.globalAlpha = i < state.lives ? 1 : 0.25;
+      ctx.fillStyle = '#37b6d6';
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 27 + Math.sin(state.time * 5) * 2, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-  }
-
-  function drawPlankton(f) {
-    const golden = f.kind === KIND_GOLDEN;
-    const pulse = 1 + Math.sin(f.phase) * 0.2;
-    const col = golden ? '255,209,102' : '127,231,255';
-    const glow = ctx.createRadialGradient(f.x, f.y, 1, f.x, f.y, 24 * pulse);
-    glow.addColorStop(0, `rgba(${col},0.9)`);
-    glow.addColorStop(1, `rgba(${col},0)`);
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(f.x, f.y, 24 * pulse, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = golden ? '#fff3c4' : '#eafcff';
-    ctx.beginPath();
-    ctx.arc(f.x, f.y, (golden ? 7 : 5) * pulse, 0, Math.PI * 2);
-    ctx.fill();
-    if (golden) {
-      ctx.strokeStyle = 'rgba(255,209,102,0.9)';
-      ctx.lineWidth = 1.6;
+      ctx.ellipse(0, 0, 9, 6, 0, 0, Math.PI * 2);
+      ctx.fill();
       ctx.beginPath();
-      ctx.arc(f.x, f.y, 12 * pulse, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-  }
-
-  function drawUrchin(h) {
-    ctx.save();
-    ctx.translate(h.x, h.y);
-    const stunned = h.stunned > 0;
-    ctx.fillStyle = '#2b1a2e';
-    ctx.strokeStyle = stunned ? '#9dff6e' : '#ff7a6b';
-    ctx.lineWidth = 2;
-    for (let i = 0; i < 12; i += 1) {
-      const a = (i / 12) * Math.PI * 2 + h.phase * 0.2;
-      ctx.beginPath();
-      ctx.moveTo(Math.cos(a) * 8, Math.sin(a) * 8);
-      ctx.lineTo(Math.cos(a) * 23, Math.sin(a) * 23);
-      ctx.stroke();
-    }
-    ctx.beginPath();
-    ctx.arc(0, 0, 11, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ff7a6b';
-    ctx.beginPath();
-    ctx.arc(-3, -3, 3, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  function drawJelly(h) {
-    const pulse = 1 + Math.sin(h.phase * 2) * 0.15;
-    ctx.save();
-    ctx.translate(h.x, h.y);
-    ctx.scale(pulse, 1 / pulse);
-    const g = ctx.createRadialGradient(0, -4, 2, 0, 0, 26);
-    const stunned = h.stunned > 0;
-    g.addColorStop(0, stunned ? 'rgba(157,255,110,0.9)' : 'rgba(179,136,255,0.9)');
-    g.addColorStop(1, stunned ? 'rgba(157,255,110,0.25)' : 'rgba(179,136,255,0.25)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(0, 0, 22, Math.PI, 0);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(216,190,255,0.85)';
-    ctx.lineWidth = 1.6;
-    for (let i = -2; i <= 2; i += 1) {
-      ctx.beginPath();
-      ctx.moveTo(i * 7, 2);
-      ctx.quadraticCurveTo(i * 7 + Math.sin(h.phase + i) * 5, 18, i * 7, 30 + Math.sin(h.phase * 1.5 + i) * 4);
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  function drawEel(h) {
-    ctx.save();
-    ctx.strokeStyle = h.stunned > 0 ? '#9dff6e' : '#ff5d8f';
-    ctx.lineWidth = 7;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    const pts = [{ x: h.x, y: h.y }, ...h.trail];
-    ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length; i += 1) ctx.lineTo(pts[i].x, pts[i].y);
-    ctx.globalAlpha = 0.5;
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = h.stunned > 0 ? '#9dff6e' : '#ff5d8f';
-    ctx.beginPath();
-    ctx.arc(h.x, h.y, 13, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#fff';
-    ctx.beginPath();
-    ctx.arc(h.x + 5, h.y - 4, 2.4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#06121f';
-    ctx.beginPath();
-    ctx.arc(h.x + 6, h.y - 4, 1.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  function drawMaw(h, state) {
-    ctx.save();
-    // Charge telegraph: a warning line from her jaws toward the charge.
-    if (h.mawState === MAW_CHARGE) {
-      ctx.strokeStyle = 'rgba(255,93,143,0.35)';
-      ctx.lineWidth = 3;
-      ctx.setLineDash([10, 10]);
-      ctx.beginPath();
-      ctx.moveTo(h.x, h.y);
-      ctx.lineTo(h.x + h.chargeDir.x * 420, h.y + h.chargeDir.y * 420);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-    // Lure pulse: rings rolling out from her lantern while she pulls.
-    if (h.mawState === MAW_LURE) {
-      const ring = (state.time * 40) % 90;
-      ctx.strokeStyle = `rgba(255,209,102,${0.5 - ring / 180})`;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(h.x + 52, h.y - 26, 10 + ring, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.strokeStyle = h.mawState === MAW_STUNNED ? '#9dff6e' : '#c9184a';
-    ctx.lineWidth = 16;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(h.x, h.y);
-    for (const t of h.trail) ctx.lineTo(t.x, t.y);
-    ctx.globalAlpha = 0.45;
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-    const g = ctx.createRadialGradient(h.x, h.y, 4, h.x, h.y, 64);
-    g.addColorStop(0, 'rgba(255,93,143,0.7)');
-    g.addColorStop(1, 'rgba(255,93,143,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(h.x, h.y, 64, 0, Math.PI * 2);
-    ctx.fill();
-    // Body.
-    ctx.fillStyle = '#ff5d8f';
-    ctx.beginPath();
-    ctx.arc(h.x, h.y, 36, 0, Math.PI * 2);
-    ctx.fill();
-    // Jaws: a crescent mouth, open wide while charging.
-    ctx.fillStyle = '#7a0e2e';
-    ctx.beginPath();
-    ctx.moveTo(h.x + 18, h.y + 6);
-    ctx.arc(h.x + 18, h.y + 6, h.mawState === MAW_CHARGE ? 20 : 12, -0.6, 1.9);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = '#fff';
-    for (let i = 0; i < 4; i += 1) {
-      ctx.beginPath();
-      ctx.moveTo(h.x + 24 + i * 7, h.y + 2);
-      ctx.lineTo(h.x + 27 + i * 7, h.y + 12);
-      ctx.lineTo(h.x + 30 + i * 7, h.y + 2);
+      ctx.moveTo(-7, 0);
+      ctx.lineTo(-14, -5);
+      ctx.lineTo(-14, 5);
       ctx.closePath();
       ctx.fill();
-    }
-    // Her lantern, dangling ahead of her.
-    ctx.strokeStyle = '#ffd166';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(h.x + 30, h.y - 18);
-    ctx.quadraticCurveTo(h.x + 48, h.y - 34, h.x + 56, h.y - 26);
-    ctx.stroke();
-    ctx.fillStyle = '#fff6c9';
-    ctx.beginPath();
-    ctx.arc(h.x + 57, h.y - 25, 6 + Math.sin(state.time * 5) * 1.6, 0, Math.PI * 2);
-    ctx.fill();
-    // Eye.
-    ctx.fillStyle = '#fff';
-    ctx.beginPath();
-    ctx.arc(h.x + 14, h.y - 12, 7.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#c9184a';
-    ctx.beginPath();
-    ctx.arc(h.x + 16, h.y - 12, 3.6, 0, Math.PI * 2);
-    ctx.fill();
-    // The readable state label, so the hunt is never a surprise. It stays
-    // inside the frame even when she is still swimming in from the edge.
-    const labelColors = { LURK: '#7fa8bd', LURE: '#ffd166', CHARGE: '#ff5d8f', STUNNED: '#9dff6e' };
-    ctx.font = 'bold 13px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = labelColors[h.mawState] ?? '#fff';
-    ctx.fillText(`THE MAW · ${h.mawState}`, Math.min(Math.max(h.x, 95), VIEW.width - 95), h.y - 58);
-    ctx.restore();
-  }
-
-  function drawPower(h) {
-    const colors = { [POWER_SHIELD]: '#7fe7ff', [POWER_MAGNET]: '#ffd166', [POWER_INK]: '#b388ff' };
-    const labels = { [POWER_SHIELD]: 'S', [POWER_MAGNET]: 'M', [POWER_INK]: 'I' };
-    ctx.save();
-    ctx.translate(h.x, h.y);
-    ctx.fillStyle = colors[h.power] ?? '#fff';
-    ctx.beginPath();
-    ctx.arc(0, 0, 13 + Math.sin(h.phase) * 1.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#06121f';
-    ctx.font = 'bold 13px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(labels[h.power] ?? '?', 0, 1);
-    ctx.restore();
-  }
-
-  function hud(state, best) {
-    // Top bar.
-    ctx.fillStyle = 'rgba(3,10,20,0.55)';
-    ctx.fillRect(0, 0, VIEW.width, 56);
-    ctx.fillStyle = '#0a2436';
-    ctx.fillRect(0, 56, VIEW.width, 2);
-    // Lives, top-left: lantern icons.
-    for (let i = 0; i < 3; i += 1) {
-      const x = 26 + i * 30;
-      const y = 28;
-      ctx.save();
-      ctx.globalAlpha = i < state.lives ? 1 : 0.18;
-      ctx.fillStyle = '#ffd166';
-      ctx.beginPath();
-      ctx.arc(x, y, 9, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#fff6c9';
-      ctx.beginPath();
-      ctx.arc(x, y, 4, 0, Math.PI * 2);
-      ctx.fill();
+      disc(4, -2, 1.6, '#04101d', 1);
       ctx.restore();
     }
-    // Score, top-centre.
-    ctx.fillStyle = '#e8f6ff';
-    ctx.font = 'bold 30px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(state.score).padStart(6, '0'), VIEW.width / 2, 26);
-    ctx.fillStyle = '#7fa8bd';
-    ctx.font = '11px system-ui, sans-serif';
-    ctx.fillText('SCORE', VIEW.width / 2, 46);
-    // Wave, top-right.
-    ctx.fillStyle = '#ffd166';
-    ctx.font = 'bold 22px system-ui, sans-serif';
-    ctx.textAlign = 'right';
-    ctx.fillText(`WAVE ${state.wave}`, VIEW.width - 24, 24);
-    ctx.fillStyle = '#7fa8bd';
-    ctx.font = '11px system-ui, sans-serif';
-    ctx.fillText(`BEST ${Math.max(best, state.score)}`, VIEW.width - 24, 44);
-    // Combo meter, bottom-left.
+    // Wave, top right.
+    text('WAVE', VIEW.width - 20, 22, 'bold 12px system-ui, sans-serif', 'rgba(127,231,255,0.8)', 'right');
+    text(String(state.wave), VIEW.width - 20, 46, 'bold 30px system-ui, sans-serif', '#eafcff', 'right');
+    if (best > 0) text(`BEST ${best}`, VIEW.width - 20, 68, 'bold 12px system-ui, sans-serif', 'rgba(127,231,255,0.6)', 'right');
+    // Surge meter, bottom centre.
+    const barW = 230;
+    const barX = VIEW.width / 2 - barW / 2;
+    const barY = VIEW.height - 34;
+    const ready = state.surge >= SURGE.max;
+    text(ready ? 'LUMEN SURGE — READY! PRESS F' : 'LUMEN SURGE — F', VIEW.width / 2, barY - 12, 'bold 12px system-ui, sans-serif', ready ? COLORS.surge : 'rgba(127,231,255,0.8)');
+    ctx.fillStyle = 'rgba(4,16,29,0.85)';
+    ctx.beginPath();
+    ctx.roundRect(barX, barY, barW, 14, 7);
+    ctx.fill();
+    ctx.strokeStyle = ready ? COLORS.surge : 'rgba(127,231,255,0.4)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    const fill = Math.min(1, state.surge / SURGE.max);
+    if (fill > 0) {
+      const pulse = ready ? 0.75 + 0.25 * Math.sin(state.time * 8) : 1;
+      ctx.globalAlpha = pulse;
+      ctx.fillStyle = state.doubleLeft > 0 ? COLORS.gold : COLORS.surge;
+      ctx.beginPath();
+      ctx.roundRect(barX + 2, barY + 2, Math.max(0, (barW - 4) * fill), 10, 5);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    if (state.doubleLeft > 0) text(`2X POINTS ${Math.ceil(state.doubleLeft)}s`, VIEW.width / 2, barY + 28, 'bold 12px system-ui, sans-serif', COLORS.gold);
+    // Combo, bottom left.
+    const comboLabel = state.combo > 1 ? `COMBO x${state.combo}` : 'COMBO x1';
+    text(comboLabel, 20, VIEW.height - 26, 'bold 15px system-ui, sans-serif', state.combo > 1 ? COLORS.gold : 'rgba(127,231,255,0.6)', 'left');
     if (state.combo > 1) {
-      ctx.textAlign = 'left';
-      ctx.fillStyle = '#ff7a6b';
-      ctx.font = 'bold 20px system-ui, sans-serif';
-      ctx.fillText(`COMBO x${state.combo}`, 24, VIEW.height - 56);
-      ctx.fillStyle = '#123a4d';
-      ctx.fillRect(24, VIEW.height - 48, 120, 5);
-      ctx.fillStyle = '#ff7a6b';
-      ctx.fillRect(24, VIEW.height - 48, 120 * (state.comboTimer / PLANKTON.comboWindow), 5);
+      const cw = 90;
+      ctx.fillStyle = 'rgba(4,16,29,0.85)';
+      ctx.fillRect(20, VIEW.height - 18, cw, 5);
+      ctx.fillStyle = COLORS.gold;
+      ctx.fillRect(20, VIEW.height - 18, cw * Math.max(0, state.comboLeft / PLANKTON.comboWindow), 5);
     }
-    // Surge meter, bottom-centre: fills with every graze and meal.
-    const sw = 220;
-    const sx = VIEW.width / 2 - sw / 2;
-    const sy = VIEW.height - 30;
-    ctx.textAlign = 'center';
-    ctx.fillStyle = state.surge >= SURGE.max ? '#9dff6e' : '#7fa8bd';
-    ctx.font = 'bold 12px system-ui, sans-serif';
-    ctx.fillText(state.surge >= SURGE.max ? 'SURGE READY — PRESS F!' : `SURGE ${Math.floor(state.surge)}%`, VIEW.width / 2, sy - 8);
-    ctx.fillStyle = '#123a4d';
-    ctx.fillRect(sx, sy, sw, 8);
-    ctx.fillStyle = state.surge >= SURGE.max ? '#9dff6e' : '#3fae5a';
-    ctx.fillRect(sx, sy, sw * (state.surge / SURGE.max), 8);
-    if (state.surgeDouble > 0) {
-      ctx.fillStyle = '#9dff6e';
-      ctx.font = 'bold 13px system-ui, sans-serif';
-      ctx.fillText(`DOUBLE POINTS ${Math.ceil(state.surgeDouble)}s`, VIEW.width / 2, sy - 24);
-    }
-    // Dash cooldown + current, bottom-right.
-    ctx.textAlign = 'right';
-    ctx.fillStyle = state.dashCooldown <= 0 ? '#7fe7ff' : '#4a6b7d';
-    ctx.font = 'bold 13px system-ui, sans-serif';
-    ctx.fillText(state.dashCooldown <= 0 ? 'DASH READY [SPACE]' : 'DASH…', VIEW.width - 24, VIEW.height - 24);
-    if (state.current && state.current.name) {
-      ctx.fillStyle = '#7fa8bd';
-      ctx.font = '11px system-ui, sans-serif';
-      ctx.fillText(state.current.name, VIEW.width - 24, VIEW.height - 44);
-    }
-    if (state.magnet > 0 || state.ink > 0 || state.shield) {
-      const bits = [];
-      if (state.shield) bits.push('SHIELD');
-      if (state.magnet > 0) bits.push(`MAGNET ${Math.ceil(state.magnet)}s`);
-      if (state.ink > 0) bits.push(`INK ${Math.ceil(state.ink)}s`);
-      ctx.fillStyle = '#b388ff';
-      ctx.font = 'bold 13px system-ui, sans-serif';
-      ctx.fillText(bits.join('  ·  '), VIEW.width - 24, VIEW.height - 64);
-    }
+    // Dash and current, bottom right.
+    const dashReady = state.player.dashWait <= 0;
+    text(dashReady ? 'DASH READY — SPACE' : 'DASH…', VIEW.width - 20, VIEW.height - 26, 'bold 13px system-ui, sans-serif', dashReady ? 'rgba(127,231,255,0.9)' : 'rgba(127,231,255,0.45)', 'right');
+    text(state.current.name, VIEW.width - 20, VIEW.height - 44, 'bold 12px system-ui, sans-serif', 'rgba(127,231,255,0.7)', 'right');
+    // Active charm timers, just above the Surge bar.
+    const charms = [];
+    if (state.magnetLeft > 0) charms.push(`MAGNET ${Math.ceil(state.magnetLeft)}s`);
+    if (state.inkLeft > 0) charms.push(`INK ${Math.ceil(state.inkLeft)}s`);
+    if (charms.length > 0) text(charms.join('  ·  '), VIEW.width / 2, barY - 30, 'bold 12px system-ui, sans-serif', COLORS.violet);
   }
 
-  function centreText(title, sub, color) {
-    ctx.textAlign = 'center';
-    ctx.fillStyle = color;
-    ctx.font = 'bold 54px system-ui, sans-serif';
-    ctx.fillText(title, VIEW.width / 2, VIEW.height / 2 - 60);
-    ctx.fillStyle = '#e8f6ff';
-    ctx.font = '19px system-ui, sans-serif';
-    ctx.fillText(sub, VIEW.width / 2, VIEW.height / 2 - 16);
+  /** The wave banner, fading as its clock runs out. */
+  function paintBanner(state) {
+    if (state.waveBanner <= 0) return;
+    const alpha = Math.min(1, state.waveBanner / 0.6);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    text(state.bannerText, VIEW.width / 2, VIEW.height * 0.38, 'bold 44px system-ui, sans-serif', '#eafcff');
+    const sub = mawWave(state.wave)
+      ? 'SHE HUNTS IN THE DARK — WATCH HER LANTERN'
+      : `EAT ${quotaFor(state.wave)} MOTES TO CLEAR THE WAVE`;
+    text(sub, VIEW.width / 2, VIEW.height * 0.38 + 34, 'bold 14px system-ui, sans-serif', 'rgba(127,231,255,0.85)');
+    ctx.restore();
+  }
+
+  /** What THE MAW is doing, in words, while she does it. */
+  function paintMawCallout(state) {
+    const maw = state.hazards.find((t) => t.kind === 'maw');
+    if (maw === undefined) return;
+    let line = null;
+    let color = COLORS.maw;
+    if (maw.phase === 'lurk') line = 'THE MAW STIRS IN THE DARK…';
+    else if (maw.phase === 'lure') line = 'THE MAW LURES YOU — SWIM AWAY!';
+    else if (maw.phase === 'telegraph') line = 'SHE TAKES AIM — DODGE!';
+    else if (maw.phase === 'charge') line = 'SHE CHARGES — DODGE!';
+    else if (maw.phase === 'stunned') { line = 'STUNNED — GRAZE HER! +100'; color = COLORS.gold; }
+    if (line === null) return;
+    const pulse = maw.phase === 'lure' ? 0.7 + 0.3 * Math.sin(state.time * 7) : 1;
+    ctx.save();
+    ctx.globalAlpha = pulse;
+    text(line, VIEW.width / 2, 92, 'bold 16px system-ui, sans-serif', color);
+    ctx.restore();
+  }
+
+  function paintTitle(state, best) {
+    ctx.fillStyle = 'rgba(2,8,15,0.55)';
+    ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+    panel(VIEW.width / 2 - 330, 108, 660, 380, 'rgba(4,16,29,0.82)');
+    text('LUMEN REEF', VIEW.width / 2, 168, 'bold 56px system-ui, sans-serif', '#eafcff');
+    text('— LANTERNFISH RUN —', VIEW.width / 2, 208, 'bold 16px system-ui, sans-serif', COLORS.glow);
+    text('Eat the glow. Graze the dark. Mind the Maw.', VIEW.width / 2, 244, '15px system-ui, sans-serif', 'rgba(234,252,255,0.85)');
+    text('WASD / ARROWS — swim      SPACE / CLICK — dash', VIEW.width / 2, 292, '14px system-ui, sans-serif', 'rgba(127,231,255,0.9)');
+    text('F — LUMEN SURGE when the meter is full      P — pause      M — mute', VIEW.width / 2, 318, '14px system-ui, sans-serif', 'rgba(127,231,255,0.9)');
+    text('Graze a hazard close for +25 and Surge charge.', VIEW.width / 2, 352, '14px system-ui, sans-serif', 'rgba(127,231,255,0.9)');
+    text('Every 5th wave THE MAW hunts: lure, charge, stunned.', VIEW.width / 2, 376, '14px system-ui, sans-serif', 'rgba(127,231,255,0.9)');
+    text('A golden mote hides in every wave — worth 5x.', VIEW.width / 2, 400, '14px system-ui, sans-serif', COLORS.gold);
+    if (best > 0) text(`BEST ${best}`, VIEW.width / 2, 436, 'bold 15px system-ui, sans-serif', COLORS.gold);
+    const blink = 0.65 + 0.35 * Math.sin(state.time * 4);
+    ctx.save();
+    ctx.globalAlpha = blink;
+    text('PRESS ENTER OR SPACE TO SWIM', VIEW.width / 2, 466, 'bold 17px system-ui, sans-serif', '#ffffff');
+    ctx.restore();
+  }
+
+  function paintPaused() {
+    ctx.fillStyle = 'rgba(2,8,15,0.6)';
+    ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+    panel(VIEW.width / 2 - 170, VIEW.height / 2 - 70, 340, 140, 'rgba(4,16,29,0.85)');
+    text('PAUSED', VIEW.width / 2, VIEW.height / 2 - 22, 'bold 36px system-ui, sans-serif', '#eafcff');
+    text('P or ENTER — resume', VIEW.width / 2, VIEW.height / 2 + 22, '15px system-ui, sans-serif', 'rgba(127,231,255,0.9)');
+  }
+
+  function paintOver(state, best) {
+    ctx.fillStyle = 'rgba(2,8,15,0.62)';
+    ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+    panel(VIEW.width / 2 - 280, 130, 560, 330, 'rgba(4,16,29,0.88)');
+    text('THE REEF GOES DARK', VIEW.width / 2, 182, 'bold 38px system-ui, sans-serif', '#eafcff');
+    text('FINAL SCORE', VIEW.width / 2, 232, 'bold 13px system-ui, sans-serif', 'rgba(127,231,255,0.8)');
+    text(String(state.score), VIEW.width / 2, 268, 'bold 44px system-ui, sans-serif', COLORS.gold);
+    text(`WAVE ${state.wave}   ·   PLANKTON ${state.totalEaten}   ·   GRAZES ${state.grazes}`, VIEW.width / 2, 316, 'bold 15px system-ui, sans-serif', 'rgba(234,252,255,0.9)');
+    text(`BEST ${best}`, VIEW.width / 2, 348, 'bold 15px system-ui, sans-serif', 'rgba(127,231,255,0.85)');
+    const blink = 0.65 + 0.35 * Math.sin(state.time * 4);
+    ctx.save();
+    ctx.globalAlpha = blink;
+    text('PRESS ENTER TO SWIM AGAIN', VIEW.width / 2, 398, 'bold 16px system-ui, sans-serif', '#ffffff');
+    ctx.restore();
   }
 
   return {
     draw(state, screen, best) {
-      ctx.save();
-      if (state.shake > 0) {
-        ctx.translate((Math.random() - 0.5) * state.shake * 30, (Math.random() - 0.5) * state.shake * 30);
+      paintWater(state);
+      paintCurrent(state);
+      paintMotes(state);
+      paintThreats(state);
+      paintSwimmer(state);
+      paintFx(state);
+      if (screen === SCREEN_PLAY || screen === SCREEN_PAUSED) {
+        paintHud(state, best);
+        paintBanner(state);
+        paintMawCallout(state);
       }
-      background(state);
-      // Dash trail.
-      for (const t of state.trail) {
-        ctx.globalAlpha = t.life * 2;
-        ctx.fillStyle = '#7fe7ff';
-        ctx.beginPath();
-        ctx.arc(t.x, t.y, 8, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-      for (const f of state.food) drawPlankton(f);
-      for (const h of state.hazards) {
-        if (h.kind === KIND_URCHIN) drawUrchin(h);
-        else if (h.kind === KIND_JELLY) drawJelly(h);
-        else if (h.kind === KIND_EEL) drawEel(h);
-        else if (h.kind === KIND_MAW) drawMaw(h, state);
-        else if (h.kind === KIND_POWER) drawPower(h);
-      }
-      // Particles.
-      for (const pt of state.particles) {
-        ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
-        ctx.fillStyle = pt.color;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, pt.radius, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-      if (screen !== SCREEN_TITLE) drawFish(state.player, state);
-      // Popups.
-      ctx.textAlign = 'center';
-      for (const pop of state.popups) {
-        ctx.globalAlpha = Math.max(0, pop.life / pop.maxLife);
-        ctx.fillStyle = pop.color;
-        ctx.font = 'bold 16px system-ui, sans-serif';
-        ctx.fillText(pop.text, pop.x, pop.y);
-      }
-      ctx.globalAlpha = 1;
-
-      if (screen === SCREEN_PLAY || screen === SCREEN_PAUSED) hud(state, best);
-      if (state.waveBanner > 0 && screen === SCREEN_PLAY) {
-        ctx.textAlign = 'center';
-        ctx.globalAlpha = Math.min(1, state.waveBanner);
-        ctx.fillStyle = '#ffd166';
-        ctx.font = 'bold 40px system-ui, sans-serif';
-        ctx.fillText(`WAVE ${state.wave}`, VIEW.width / 2, 150);
-        ctx.globalAlpha = 1;
-      }
-      if (screen === SCREEN_TITLE) {
-        ctx.fillStyle = 'rgba(3,10,20,0.45)';
-        ctx.fillRect(0, 0, VIEW.width, VIEW.height);
-        centreText('LUMEN REEF', 'A lanternfish arcade — eat the glow, graze the dark.', '#7fe7ff');
-        ctx.fillStyle = '#e8f6ff';
-        ctx.font = '17px system-ui, sans-serif';
-        ctx.fillText('WASD / ARROWS to swim · SPACE or CLICK to dash · F for SURGE', VIEW.width / 2, VIEW.height / 2 + 22);
-        ctx.fillText('Eat plankton to build a combo · skim hazards for GRAZE points', VIEW.width / 2, VIEW.height / 2 + 48);
-        ctx.fillText('Graze to charge the SURGE — at full, flash the reef and double points', VIEW.width / 2, VIEW.height / 2 + 74);
-        ctx.fillText('Beware THE MAW, Anglerfish Matriarch of the Trench · 3 lives', VIEW.width / 2, VIEW.height / 2 + 100);
-        ctx.fillStyle = '#ffd166';
-        ctx.font = 'bold 20px system-ui, sans-serif';
-        ctx.fillText('PRESS ENTER OR CLICK TO DIVE IN', VIEW.width / 2, VIEW.height / 2 + 142);
-        if (best > 0) {
-          ctx.fillStyle = '#7fa8bd';
-          ctx.font = '15px system-ui, sans-serif';
-          ctx.fillText(`BEST ${best}`, VIEW.width / 2, VIEW.height / 2 + 172);
-        }
-      }
-      if (screen === SCREEN_PAUSED) {
-        ctx.fillStyle = 'rgba(3,10,20,0.55)';
-        ctx.fillRect(0, 0, VIEW.width, VIEW.height);
-        centreText('PAUSED', 'Press P to keep swimming.', '#e8f6ff');
-      }
-      if (screen === SCREEN_OVER) {
-        ctx.fillStyle = 'rgba(3,10,20,0.6)';
-        ctx.fillRect(0, 0, VIEW.width, VIEW.height);
-        centreText('GAME OVER', state.deathReason, '#ff7a6b');
-        ctx.fillStyle = '#e8f6ff';
-        ctx.font = 'bold 34px system-ui, sans-serif';
-        ctx.fillText(`FINAL SCORE  ${state.score}`, VIEW.width / 2, VIEW.height / 2 + 30);
-        ctx.font = '17px system-ui, sans-serif';
-        ctx.fillStyle = '#7fa8bd';
-        ctx.fillText(`Wave ${state.wave}  ·  ${state.eaten} plankton eaten  ·  ${state.grazes} grazes`, VIEW.width / 2, VIEW.height / 2 + 66);
-        if (state.score >= best && state.score > 0) {
-          ctx.fillStyle = '#ffd166';
-          ctx.font = 'bold 18px system-ui, sans-serif';
-          ctx.fillText('NEW BEST!', VIEW.width / 2, VIEW.height / 2 + 96);
-        }
-        ctx.fillStyle = '#ffd166';
-        ctx.font = 'bold 19px system-ui, sans-serif';
-        ctx.fillText('PRESS R TO SWIM AGAIN', VIEW.width / 2, VIEW.height / 2 + 130);
-      }
-      ctx.restore();
+      if (screen === SCREEN_TITLE) paintTitle(state, best);
+      else if (screen === SCREEN_PAUSED) paintPaused();
+      else if (screen === SCREEN_OVER) paintOver(state, best);
     },
   };
 }
